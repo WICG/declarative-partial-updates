@@ -155,27 +155,72 @@ Both of these options (nesting processing instructions within the same direct pa
 
 ### Patching into SVG and MathML (foreign content)
 
-`<template for>` can also patch into SVG and MathML targets (specified in [whatwg/html#13389](https://github.com/whatwg/html/pull/13389)). When content patching is prepared, the parser resolves the patch target's namespace (HTML, SVG, or MathML) and parses the `<template>`'s contents in that namespace:
+`<template for>` can also patch into SVG and MathML targets (specified in [whatwg/html#13389](https://github.com/whatwg/html/pull/13389)). When content patching is prepared, the parser resolves the patch target's namespace (HTML, SVG, or MathML) and parses the `<template>`'s contents in that namespace.
+
+#### SVG example
+
+Tag/attribute case adjustments (`clipPath`, `viewBox`), foreign attributes (`xlink:href`), and CDATA sections work as they do inside `<svg>`:
 
 ```html
-<svg>
+<svg viewBox="0 0 100 100">
   <?start name="chart-data"><text>Loading...</text><?end>
 </svg>
 
 <template for="chart-data">
   <circle cx="10" cy="10" r="5" />
-  <clippath id="clip"></clippath>
+  <clippath id="clip"><rect width="20" height="20" /></clippath>
+  <a xlink:href="#details"><text><![CDATA[x < y]]></text></a>
 </template>
 ```
 
-Because `<template>` contents are parsed using foreign-content rules when targeting SVG or MathML:
-- SVG and MathML elements, camelCase tag/attribute adjustments (e.g., `clipPath`, `viewBox`, `definitionURL`), foreign attributes (e.g., `xlink:href`), and CDATA sections work as expected.
-- SVG HTML integration points (`<foreignObject>`, `<desc>`, `<title>`) and elements in other/null namespaces resolve to the HTML namespace.
-- To prevent namespace-confusion and mXSS issues:
-  - Customized built-in `<template is="..." for="...">` elements (where `is` names a defined custom element) are disallowed from patching, so script cannot capture a reference to a mid-patching `<template>` with a non-HTML content namespace.
-  - MathML `<annotation-xml>` elements and MathML text integration points (`<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>`) are disallowed as patch targets.
-  - Foreign HTML breakout tokens (such as `<div>`, `<p>`, `</p>`, `</br>`, or `<font color/face/size>`) are ignored without closing open foreign elements when the nearest foreign content scope marker is a non-HTML `<template>`.
-  - Foreign end-tag recovery stops at `<template>` boundaries (while still closing `</template>`), so stray end tags inside a patch cannot close outer elements.
+The resulting `<circle>`, `<clipPath>`, `<a>`, `<text>`, and `<rect>` elements are all created in the SVG namespace, with `xlink:href` in the XLink namespace and the CDATA section parsed as text.
+
+#### MathML example
+
+```html
+<math>
+  <?start name="formula"><mtext>Loading...</mtext><?end>
+</math>
+
+<template for="formula">
+  <msup><mi>x</mi><mn>2</mn></msup>
+  <csymbol definitionurl="http://example.com">f</csymbol>
+</template>
+```
+
+`<msup>`, `<mi>`, `<mn>`, and `<csymbol>` are created in the MathML namespace, with `definitionurl` adjusted to `definitionURL`.
+
+#### HTML integration points
+
+When the patch target is an SVG HTML integration point (`<foreignObject>`, `<desc>`, or `<title>`), or an element in a namespace other than SVG/MathML, the resolved namespace is the HTML namespace:
+
+```html
+<svg>
+  <foreignObject width="200" height="100">
+    <?marker name="fo-content">
+  </foreignObject>
+</svg>
+
+<template for="fo-content">
+  <p>HTML content inside SVG <code>&lt;foreignObject&gt;</code></p>
+</template>
+```
+
+#### Safety boundaries and restrictions
+
+To prevent namespace-confusion and mXSS issues:
+- **Customized built-in `<template>` elements**: `<template is="..." for="...">` (where `is` names a defined custom element) is disallowed from patching, so script cannot capture a reference to a mid-patching `<template>` with a non-HTML content namespace.
+- **Disallowed MathML targets**: MathML `<annotation-xml>` elements and MathML text integration points (`<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>`) are disallowed as patch targets (the `<template>` does not patch and remains in the DOM).
+- **Foreign HTML breakout tokens**: HTML breakout tokens (such as `<div>`, `<p>`, `</p>`, `</br>`, or `<font color/face/size>`) are ignored without closing open foreign elements when the nearest foreign content scope marker is a non-HTML `<template>`:
+  ```html
+  <svg><?marker name="svg-slot"></svg>
+  <template for="svg-slot">
+    <text>a<p>b</p>c</text>
+    <circle r="5" />
+  </template>
+  <!-- <p> and </p> are ignored; <text> stays open with "abc", and <circle> is patched in SVG -->
+  ```
+- **Stray end tags**: Foreign end-tag recovery stops at `<template>` boundaries (while still closing `</template>`), so stray end tags like `</svg>` or `</div>` inside a patch cannot close outer elements.
 
 ## Marker APIs
 
