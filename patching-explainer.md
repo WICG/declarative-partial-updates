@@ -153,6 +153,30 @@ For this reason, a cleaner alternative is to provide nesting with actual DOM ele
 
 Both of these options (nesting processing instructions within the same direct parent element, or use of DOM elements to provide the nesting structure) are supported for nesting.
 
+### Patching into SVG and MathML (foreign content)
+
+`<template for>` can also patch into SVG and MathML targets (specified in [whatwg/html#13389](https://github.com/whatwg/html/pull/13389)). When content patching is prepared, the parser resolves the patch target's namespace (HTML, SVG, or MathML) and parses the `<template>`'s contents in that namespace:
+
+```html
+<svg>
+  <?start name="chart-data"><text>Loading...</text><?end>
+</svg>
+
+<template for="chart-data">
+  <circle cx="10" cy="10" r="5" />
+  <clippath id="clip"></clippath>
+</template>
+```
+
+Because `<template>` contents are parsed using foreign-content rules when targeting SVG or MathML:
+- SVG and MathML elements, camelCase tag/attribute adjustments (e.g., `clipPath`, `viewBox`, `definitionURL`), foreign attributes (e.g., `xlink:href`), and CDATA sections work as expected.
+- SVG HTML integration points (`<foreignObject>`, `<desc>`, `<title>`) and elements in other/null namespaces resolve to the HTML namespace.
+- To prevent namespace-confusion and mXSS issues:
+  - Customized built-in `<template is="..." for="...">` elements (where `is` names a defined custom element) are disallowed from patching, so script cannot capture a reference to a mid-patching `<template>` with a non-HTML content namespace.
+  - MathML `<annotation-xml>` elements and MathML text integration points (`<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>`) are disallowed as patch targets.
+  - Foreign HTML breakout tokens (such as `<div>`, `<p>`, `</p>`, `</br>`, or `<font color/face/size>`) are ignored without closing open foreign elements when the nearest foreign content scope marker is a non-HTML `<template>`.
+  - Foreign end-tag recovery stops at `<template>` boundaries (while still closing `</template>`), so stray end tags inside a patch cannot close outer elements.
+
 ## Marker APIs
 
 The new `<?marker>`, `<?start>`, and `<?end>` nodes would be represented with the `ProcessingInstruction` interface. That interface would receive `getAttribute`, `setAttribute` methods etc. See https://github.com/whatwg/dom/pull/1454.
@@ -323,7 +347,7 @@ Yes to some extent.
 Because this is a new API surface for importing HTML, this imported HTML can have
 various ways to execute scripts. This is mitigated by making sure that the new API is implemented in a way that supports the sanitizer, and a new trusted-types enabler will be added for custom sanitation.
 In addition, the rules of parsing this HTML are similar to the existing `setHTML` and `setHTMLUnsafe` methods, which already includes various ways of protecting against script execution, e.g. not executing a
-script element that was already executed. Some of these details are discussed in https://github.com/WICG/declarative-partial-updates/issues/40.
+script element that was already executed. When patching into SVG or MathML targets, the template contents are parsed in the target's foreign namespace with breakout-token ignoring, `<template>` end-tag boundaries, and restrictions against customized built-in `<template>` elements and MathML `<annotation-xml>` / text integration point targets to prevent namespace-confusion mXSS. Some of these details are discussed in https://github.com/WICG/declarative-partial-updates/issues/40 and https://github.com/whatwg/html/pull/13389.
 
 16.  Do features in this specification allow an origin to access other devices?
 
