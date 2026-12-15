@@ -1,0 +1,432 @@
+# Explainer: Light-DOM Composition (`slotroot`)
+
+> **Status:** Early Conceptualization / Draft Explainer
+> **Related Discussions:** [WICG/webcomponents#909](https://github.com/WICG/webcomponents/issues/909) ("open-stylable" Shadow Roots), [#1052](https://github.com/WICG/webcomponents/issues/1052) (open-stylable user stories), [#1049](https://github.com/WICG/webcomponents/issues/1049) (Shadow DOM opt-in feature flags), [#889](https://github.com/WICG/webcomponents/issues/889) (`::slotted()` combinators), [#1081](https://github.com/WICG/webcomponents/issues/1081) (`connectedCallback` timing)
+
+---
+
+## Summary
+
+Today, `<slot>`-based composition on the web platform is inseparably coupled to **Shadow DOM** and its separate, encapsulated DOM tree. Authors who want `<slot>` projection—live distribution of children into a layout/chrome structure with fallback content—without style, DOM, event, form, ARIA, or selection encapsulation have no native primitive.
+
+This explainer proposes **Light-DOM Composition** via a global **`slotroot`** attribute paired with **purely opt-in composed-tree APIs**:
+
+1. **`slotroot` forks only the flat (rendered) tree**, leaving the DOM tree completely intact.
+2. **Regular DOM accessors, CSS selectors, events, and `Range`s are 100% unaffected.**
+3. **Opt-in additive APIs**—`:composed(...)` in CSS, `{ composed: true }` on `addEventListener` and DOM traversal/query methods, piecewise flat-order `StaticRange[]` in `Selection.getComposedRanges()`, and host/slottable helpers (`slotRoot`, `slottables`, `replaceSlottables`)—expose the flat-tree separation explicitly when wanted.
+
+```html
+<my-card>
+  <div class="card" slotroot>
+    <header><slot name="title">Untitled</slot></header>
+    <main><slot></slot></main>
+    <footer><button>OK</button></footer>
+  </div>
+
+  <h1 slot="title">Welcome</h1>
+  <p>Thanks for reading my card.</p>
+</my-card>
+```
+
+---
+
+## Motivation & Problem Statement
+
+### The Bundling Problem
+
+Shadow DOM bundles five distinct capabilities into a single separate-tree primitive:
+
+1. **Composition / Slotting** (flat-tree projection of host children into `<slot>` elements)
+2. **Style encapsulation** (upper- and lower-bound CSS scoping)
+3. **DOM encapsulation** (`childNodes` hiding, `querySelector` / `id` isolation)
+4. **Event boundary** (`target` / `relatedTarget` retargeting, `composed` filtering)
+5. **Form, ARIA, focus, and selection boundaries**
+
+For self-contained, third-party widgets (like `<video>` or embeddable controls), this bundle is essential. For **application components, HTML-first sites, and Light-DOM Web Components**, developers frequently want **(1) Composition** while actively fighting **(2)–(5)**.
+
+Over the last decade, the platform has accumulated a growing stack of specs designed to poke holes back through Shadow DOM's boundary:
+- **CSS:** `::part()`, `exportparts`, `adoptedStyleSheets`, open-stylable proposals (`#909`), `@sheet`, `@shadow` (`#1053`)
+- **Forms:** `ElementInternals`, `formAssociated`
+- **ARIA / Labels / Invokers:** `referenceTarget` Phase 1 & Phase 2 (`#1111`), event retargeting (`#1098`)
+- **Selection:** `Selection.getComposedRanges()`
+- **Events & Focus:** `composed`, `composedPath()`, `delegatesFocus`, `relatedTarget` workarounds
+- **Tooling / Deep Linking:** Shadow-piercing test selectors, broken `#fragment` navigation
+
+### Why Shadow DOM Feature Flags Aren't Enough
+
+Proposals to disable encapsulation flags on `ShadowRoot` (e.g., `attachShadow({ mode: 'none' })` in `#1049`) run into structural limits inherent to having a **separate tree**:
+- **Cross-boundary CSS combinators:** Browser engines (notably WebKit) have been clear that CSS selectors cannot be evaluated across `TreeScope` boundaries (e.g., `.dark-mode .card button`).
+- **`Selection` / `Range`:** A DOM `Range` must live in a single tree; a separate `ShadowRoot` tree inherently splits selection.
+- **DOM traversal & `querySelector`:** Either `document.querySelector()` and `parentNode` stop at the boundary (preserving the wall), or they pierce a detached root (breaking fundamental `parentNode` / `childNodes` tree invariants).
+
+### Why Today's Light-DOM Workarounds Fall Short
+
+Developers who abandon Shadow DOM (e.g., Light-DOM Lit, Svelte `shadow: "none"`, Stencil non-shadow mode, Eleventy/WebC, GitHub's `@github/*` custom elements, vanilla HTML-first components) cannot use `<slot>` natively. Wrapping children in JS requires destructively moving nodes (`wrapper.append(...this.childNodes)`), which:
+1. **Breaks streaming & `connectedCallback()` timing (`#1081`):** `connectedCallback()` runs at the opening tag before children are parsed, forcing `MutationObserver` or `requestAnimationFrame` hacks.
+2. **Disconnects and reconnects children:** Reloads `<iframe>`s, resets `<video>`/`<audio>`, loses focus, restarts CSS animations, and re-fires custom element lifecycle callbacks.
+3. **Breaks `parentNode` ownership:** Breaks `my-card > h1` CSS selectors and breaks parent-child tracking in consuming frameworks.
+4. **Fails on dynamic updates:** Appending a new child later lands outside the wrapper unless a persistent `MutationObserver` relocates it.
+
+---
+
+## Goals & Non-Goals
+
+### Goals
+- Provide **live, declarative `<slot>` composition** (named slots, default slot, fallback content, re-slotting, `slotchange`, `assignedNodes()`) within a single Light-DOM tree.
+- Preserve **100% backwards-compatible regular DOM behavior**: `childNodes`, `children`, `parentNode`, `querySelector`, `getElementById`, `<form>`, `<label for>`, ARIA IDREFs, `#hash` navigation, and regular CSS selectors behave identically to normal Light DOM.
+- Support **full page CSS**, including global stylesheets, Tailwind/Bootstrap, resets, and descendant combinators (`.dark-mode .card button`), without crossing `TreeScope` boundaries.
+- Work **declaratively in HTML with zero JS**, stream cleanly during parsing, and degrade gracefully in non-supporting browsers.
+- Offer **symmetric, opt-in composed-tree APIs** for CSS, events, DOM queries, and selection (many of which also benefit Shadow DOM).
+
+### Non-Goals
+- **Replacing Shadow DOM for consumer-proof / encapsulated widgets.** Because `[slotroot]` elements live in `host.childNodes`, consumers calling `host.innerHTML = ''` or `host.textContent = ''` *will* overwrite them. `slotroot` is explicitly designed for **cooperative Light-DOM composition**, not untrusted or consumer-proof encapsulation.
+- **Piercing `ShadowRoot` boundaries.** All composed-tree APIs proposed here respect `ShadowRoot` encapsulation and stay within the current `TreeScope` (unless an existing Shadow DOM API already permits piercing open roots).
+- **Automatic ID scoping.** Internal ARIA relationships in JS components are already handled collision-free by ARIA Element Reflection (`ariaControlsElements`, `ariaLabelledByElements`, etc.); SSR templates handle unique IDs via standard ID generation.
+
+---
+
+## Core Proposal: The `slotroot` Attribute
+
+### Syntax & Partitioning Model
+
+`slotroot` is a global enumerated HTML attribute (`""` / `"named"` by default, or `"manual"` for imperative `slot.assign(...)`). Just like `shadowRoot`, **each host has at most one active `slotroot` child**.
+
+For any element `P` that does **not** have a `ShadowRoot` (author or UA):
+
+- If `P` has **no** direct child with the `slotroot` attribute, `P` renders normally.
+- If `P` has one or more direct children with the `slotroot` attribute, the **first** such child `R` becomes `P`'s active `slotRoot` (analogous to `<summary>` in `<details>` and `<legend>` in `<fieldset>`), partitioning `P`'s direct DOM children into:
+  1. **The slot root (`R`)**: `P`'s sole **flat-tree child**.
+  2. **Slottables** (all other direct children of `P`, including text nodes and any subsequent `[slotroot]` siblings): **not** rendered directly; instead, they are assigned to `<slot>` elements owned by `P` using the standard slot assignment algorithm (`named` or `manual` per `R`'s `slotroot` attribute value). Unassigned slottables are not rendered.
+
+```mermaid
+flowchart TD
+  subgraph DOM["DOM Tree (Untouched)"]
+    direction TB
+    hostD["my-card"]
+    cardD["div.card (slotroot)"]
+    hdrD["header"]
+    slotTitleD["slot name=title"]
+    mainD["main"]
+    slotDefD["slot"]
+    h1D["h1 slot=title"]
+    pD["p"]
+
+    hostD --> cardD
+    hostD --> h1D
+    hostD --> pD
+    cardD --> hdrD
+    cardD --> mainD
+    hdrD --> slotTitleD
+    mainD --> slotDefD
+  end
+
+  subgraph Flat["Flat Tree (Rendered / Inherited)"]
+    direction TB
+    hostF["my-card"]
+    cardF["div.card (slotroot)"]
+    hdrF["header"]
+    slotTitleF["slot name=title"]
+    mainF["main"]
+    slotDefF["slot"]
+    h1F["h1 slot=title"]
+    pF["p"]
+
+    hostF --> cardF
+    cardF --> hdrF
+    cardF --> mainF
+    hdrF --> slotTitleF
+    slotTitleF --> h1F
+    mainF --> slotDefF
+    slotDefF --> pF
+  end
+```
+
+### Wrapper-Free Layouts & Manual Slotting
+
+- **Grid / Flex pass-through:** When the host `<my-card>` itself is a grid or flex container and its chrome needs multiple top-level items (`<header>`, `<main>`, `<footer>`), the single `[slotroot]` element can use `display: contents` (or act as the grid/flex container itself):
+  ```html
+  <my-card style="display: grid; grid-template-rows: auto 1fr auto;">
+    <div slotroot style="display: contents;">
+      <header><slot name="title">Untitled</slot></header>
+      <main><slot></slot></main>
+      <footer><button>OK</button></footer>
+    </div>
+
+    <h1 slot="title">Welcome</h1>
+    <p>Body content.</p>
+  </my-card>
+  ```
+- **Manual slot assignment:** Because each host has a single active `slotroot`, per-host slotting options live cleanly on the attribute itself—`<div slotroot="manual">` enables imperative `slot.assign(...nodes)` just like `attachShadow({ slotAssignment: 'manual' })`, with no cross-sibling conflicts.
+- **Engine simplicity:** Having a single active `slotRoot` per host mirrors `ShadowRoot` directly—`P`'s flat-tree children are simply `[P.slotRoot]` (a single pointer on `ElementRareData`, with no sibling-filtering loop in `FlatTreeTraversal`).
+
+### Slot Ownership, Nesting & Acyclicity
+
+For any `<slot>` element `S`:
+1. Walk up `S`'s inclusive DOM ancestors (`S`, `S.parentElement`, ...), stopping at any `ShadowRoot`. Let `R` be the first ancestor that is its parent's **active `slotRoot`** (i.e., `R.parentElement?.slotRoot === R`):
+   - If such an `R` exists, `S`'s **slot host** is `R.parentElement`.
+   - If a `ShadowRoot` is reached first, standard Shadow DOM slotting applies.
+   - Otherwise, `S` is inactive (renders its fallback children as today).
+
+This guarantees two key properties:
+- **Acyclicity:** Every `<slot>` owned by `P` lies inside `P.slotRoot`, and can only slot `P`'s other direct children—strictly disjoint subtrees. Cycles in the flat tree are structurally impossible.
+- **Multi-level re-slotting:** A `<slot>` placed as a non-`slotRoot` child of an inner host `H` (which has its own `H.slotRoot`) is both owned by the outer host `P` *and* acts as a slottable of `H`, forwarding nodes across nested light-DOM components identically to Shadow DOM.
+- **ShadowRoot precedence:** If an element has an author or UA `ShadowRoot` (such as `<details>`, `<select>`, or a shadow-using custom element), the `ShadowRoot` takes precedence and `P.slotRoot` is `null`.
+
+### DOM Tree vs. Flat Tree Reference
+
+| Capability | Tree Used | Behavior with `slotroot` |
+|---|---|---|
+| `parentNode`, `childNodes`, `children`, `innerHTML`, `textContent` | **DOM tree** | Unchanged |
+| `querySelector`, `getElementById`, `contains`, `closest` | **DOM tree** | Unchanged (opt-in `{ composed: true }` for flat tree) |
+| Regular CSS selectors, combinators, `@scope` | **DOM tree** | Unchanged (opt-in `:composed(...)` for flat tree) |
+| `<form>`, `<label for>`, ARIA IDREFs, `#fragment` links | **DOM tree** | Unchanged—works seamlessly across `[slotroot]` |
+| Layout, paint, hit-testing, accessibility tree, focus order | **Flat tree** | Uses `[slotroot]` + `<slot>` projection |
+| CSS property inheritance, `@container`, `:hover`, `:focus-within` | **Flat tree** | Flows through `[slotroot]` → `<slot>` → slotted nodes |
+| Default `addEventListener` | **DOM tree** | Unchanged, zero retargeting / `relatedTarget` hiding |
+| `addEventListener(..., { composed: true })` | **Flat tree** | Fires along flat-tree ancestors inside `[slotroot]` |
+| `slot.assignedNodes()`, `node.assignedSlot`, `slotchange` | **Flat tree** | Works identically to open Shadow DOM |
+
+---
+
+## Opt-In Additive APIs
+
+The unifying design rule across HTML, CSS, Events, DOM, and Selection is:
+
+> **Regular APIs stay pure DOM tree. Flat-tree awareness is always explicit via `{ composed: true }`, `:composed(...)`, or `slot*` APIs.**
+
+### 1. CSS: `:composed()`, `@scope` Synergy, and Progressive Enhancement
+
+#### Natural Synergy with `@scope`
+Because slotted siblings live *outside* `[slotroot]` in the DOM tree, an implicit `@scope` inside `[slotroot]` automatically scopes component styles to the chrome **without leaking into slotted content**, while page stylesheets still flow freely into both:
+
+```html
+<my-card>
+  <div class="card" slotroot>
+    <style>
+      @scope {
+        .card { border: 1px solid #ccc; }
+        header { background: #eee; } /* Never leaks into slotted <header>s! */
+      }
+    </style>
+    <header><slot name="title"></slot></header>
+    <main><slot></slot></main>
+  </div>
+  <h1 slot="title">Welcome</h1>
+</my-card>
+```
+
+#### The `:composed(<complex-selector>)` Pseudo-Class
+Because normal CSS selectors match the DOM tree, `.card header h1` will not match `<h1 slot="title">`. Rather than introducing same-scope `::slotted()` (which has awkward cascade interactions and cannot match descendants of slotted nodes—see `#889`), we introduce a **`:composed(<complex-selector>)`** pseudo-class evaluated right-to-left against the **flat tree within the current `TreeScope`** (never crossing a `ShadowRoot` boundary):
+
+```css
+/* Match <h1> slotted inside <header> of .card: */
+:composed(.card header h1) { font-size: 2rem; }
+
+/* Match descendants inside slotted content (solves #889): */
+:composed(.card header span.accent) { color: rebeccapurple; }
+
+/* Replace ::slotted() with normal specificity & cascade: */
+:composed(slot[name="title"] > h1) { margin: 0; }
+:composed(slot[name="icon"] > *) { width: 1em; }
+```
+
+Key properties of `:composed(...)`:
+- **Single `TreeScope`:** Stops at any `ShadowRoot` boundary, respecting engine architectures that prohibit cross-`TreeScope` selector matching.
+- **Specificity:** Same as `:is()` (highest specificity of its matching selector argument).
+- **Literal flat tree for `>`:** `<slot>` remains a node in the flat tree (`header h1` and `slot[name="title"] > h1` match; `header > h1` does not, consistent with `display: contents`).
+- **Bounded invalidation:** Only rules using `:composed(...)` mark their features in the engine's `RuleFeatureSet` to step through light-DOM `<slot>`s during invalidation (and bypass the DOM-ancestor Bloom filter). Disallowing `:composed()` inside `:has()` prevents cross-tree invalidation blowups.
+
+#### `:slotroot`, `:slotted`, and Zero-JS Progressive Enhancement
+- **`:slotroot`** matches an active element acting as a `slotroot` for its parent.
+- **`:slotted`** (no-argument pseudo-class) matches a node currently assigned to a `<slot>`.
+- These recover `:first-child` ergonomics (`my-card > :nth-child(1 of :not(:slotroot))` or `my-card > :nth-child(1 of :slotted)`) **and** provide clean zero-JS progressive enhancement in older browsers:
+
+```css
+/* In browsers without slotroot support, hide the chrome so only light DOM renders: */
+@supports not selector(:slotroot) {
+  [slotroot] { display: none; }
+}
+```
+
+### 2. Events: Opt-In `{ composed: true }` Listeners
+
+- **Default `addEventListener`:** Bubbles strictly along the **DOM tree** (`<h1>` → `<my-card>` → `document`). No `event.target` rewriting, no `relatedTarget` hiding, no surprise detours through `[slotroot]`.
+- **Opt-in composed listener:**
+  ```js
+  header.addEventListener('click', (e) => {
+    // Fires when clicking <h1> slotted into <header>, with e.target === h1!
+  }, { composed: true });
+  ```
+  - Participates in flat-tree event dispatch (within the same `TreeScope` or across open slots).
+  - For boundary events (`mouseenter`/`mouseleave`, `focusin`/`focusout`), `{ composed: true }` evaluates containment in the flat tree without ever hiding `relatedTarget`.
+
+### 3. DOM Accessors, Queries, and Host/Slottable Helpers
+
+#### Host & Slottable Helpers (on `Element` and `ElementInternals`)
+```webidl
+partial interface Element {
+  readonly attribute Element? slotRoot;
+  readonly attribute NodeList slottables; // direct children excluding slotRoot
+  undefined replaceSlottables((Node or DOMString)... nodes);
+  undefined setSlottableHTML(DOMString html); // Sanitizer-integrated variant
+};
+
+partial interface ElementInternals {
+  readonly attribute Element? slotRoot;
+};
+```
+These give both component authors and consuming frameworks (React, Lit, Vue, HTMX, Idiomorph) a canonical way to inspect and update consumer content without touching `[slotroot]`.
+
+#### Symmetric `{ composed: true }` DOM Queries (Benefits Shadow DOM Too)
+```js
+header.contains(h1, { composed: true });          // true
+h1.closest('.card', { composed: true });          // <div class="card" slotroot>
+header.querySelector('h1', { composed: true });   // <h1 slot="title">
+document.createTreeWalker(card, NodeFilter.SHOW_ELEMENT, { composed: true });
+```
+
+### 4. Selection, Range, and Editing
+
+When a `[slotroot]` wraps content both *before* and *after* a `<slot>`, visual/flat order diverges from DOM order:
+
+```html
+<my-card>
+  <div slotroot>
+    <p id="a">Before</p>
+    <slot></slot>
+    <p id="b">After</p>
+  </div>
+  <p id="c">Middle</p>
+</my-card>
+```
+
+Visual order is `#a → #c → #b`, whereas DOM order is `#a → #b → #c`. A single DOM `Range(#a, #c)` would mistakenly include `#b` (`"Before After Middle"`).
+
+- **`Selection.getComposedRanges()`** (which already returns `sequence<StaticRange>`) returns **piecewise-contiguous DOM `StaticRange`s in visual/flat order**: `[StaticRange(#a), StaticRange(#c)]`.
+  - Each `StaticRange` is valid in standard DOM order.
+  - Concatenating them yields the exact visual selection (`"Before Middle"`).
+- **`InputEvent.getTargetRanges()`** returns the same piecewise flat-order `StaticRange[]` so `beforeinput` and `contenteditable` operate on the visually selected nodes without accidentally mutating `#b`.
+
+---
+
+## Walkthrough Examples
+
+### Example 1: Zero-JS SSR Card with Global CSS / Tailwind + Progressive Enhancement
+
+```html
+<style>
+  @supports not selector(:slotroot) {
+    [slotroot] { display: none; }
+  }
+</style>
+
+<article class="my-card">
+  <div class="rounded-xl border shadow-sm p-4" slotroot>
+    <div class="flex items-center justify-between border-b pb-2">
+      <slot name="title">Untitled</slot>
+      <slot name="badge"></slot>
+    </div>
+    <div class="prose mt-3">
+      <slot></slot>
+    </div>
+  </div>
+
+  <h2 slot="title" class="text-lg font-bold">Quarterly Report</h2>
+  <span slot="badge" class="badge">New</span>
+  <p>Revenue grew 18% year-over-year.</p>
+</article>
+```
+
+- Works with zero JavaScript, full Tailwind/global CSS, and zero FOUC.
+- In unsupported browsers, `[slotroot]` hides cleanly and the semantic `<article>` renders its heading, badge, and paragraph directly.
+
+### Example 2: Streaming Light-DOM Custom Element (No `MutationObserver`, No ARIA Hacks)
+
+```html
+<template id="disclosure-tpl">
+  <div class="disclosure" slotroot>
+    <button type="button" aria-expanded="false">
+      <slot name="summary">Details</slot>
+    </button>
+    <div class="panel" hidden>
+      <slot></slot>
+    </div>
+  </div>
+</template>
+
+<my-disclosure>
+  <span slot="summary">Shipping Policy</span>
+  <p>Orders ship within 2 business days.</p>
+  <label>ZIP <input name="zip"></label> <!-- Participates natively in outer <form>! -->
+</my-disclosure>
+
+<script>
+  class MyDisclosure extends HTMLElement {
+    connectedCallback() {
+      // Runs at opening tag—children parsed afterwards slot automatically while streaming!
+      if (!this.slotRoot) {
+        const root = document.getElementById('disclosure-tpl').content.cloneNode(true);
+        this.prepend(root);
+      }
+
+      const btn = this.slotRoot.querySelector('button');
+      const panel = this.slotRoot.querySelector('.panel');
+
+      // Collision-free internal ARIA without string IDs:
+      btn.ariaControlsElements = [panel];
+
+      // Listen for clicks on <button> OR anything slotted into its <slot name="summary">:
+      btn.addEventListener('click', () => {
+        const expanded = btn.getAttribute('aria-expanded') === 'true';
+        btn.setAttribute('aria-expanded', String(!expanded));
+        panel.hidden = expanded;
+      }, { composed: true });
+    }
+  }
+  customElements.define('my-disclosure', MyDisclosure);
+</script>
+```
+
+- `<input name="zip">` submits with an enclosing `<form>` without `ElementInternals` / `formAssociated`.
+- Multiple `<my-disclosure>` instances never collide on internal IDs.
+- Appending new `<p>` children to `<my-disclosure>` at runtime slots them automatically into `.panel`.
+
+---
+
+## Alternatives Considered
+
+| Approach | Style / Combinators | Forms / ARIA / Selection / Events | Child Contention (`innerHTML` / VDOM) | Engine Complexity |
+|---|---|---|---|---|
+| **Shadow DOM + Sheet Sharing (`#909`)** | Shared sheets only; no cross-boundary combinators | Still isolated (needs `referenceTarget`, `ElementInternals`, `getComposedRanges`) | **Protected** (separate tree) | Medium (sheet inheritance/cascade) |
+| **Shadow DOM Feature Flags (`mode: "none"`, `#1049`)** | Still blocked by `TreeScope` boundary for combinators | Still separate tree (`Range`, `parentNode`, `querySelector` clash) | **Protected** (separate tree) | High (combinatorial flag matrix) |
+| **Dedicated element (`<layout>`, `<shell>`, `<compose>`)** | Same as `slotroot` | Same as `slotroot` | Shared (`childNodes`) | Similar to `slotroot`, but forces an extra wrapper node |
+| **Userland Light-DOM (`MutationObserver` + moving nodes)** | Works | Breaks `parentNode`, reloads iframes/media, loses focus | Worse (moves consumer nodes out of host!) | None (pushed onto authors/frameworks) |
+| **`slotroot` + Opt-in Composed APIs (this proposal)** | **Full page CSS + `@scope` + `:composed()`** | **Full Light-DOM behavior** (no walls) | Shared (`childNodes`; mitigated by `replaceSlottables`) | Medium-High (decouples `SlotAssignment` from `ShadowRoot`) |
+
+### Complementary, Not Mutually Exclusive
+`slotroot` and Shadow DOM sheet-sharing (`#909`) serve different ends of the spectrum:
+- **Shadow DOM** remains the right tool for encapsulated, consumer-proof, third-party widgets (where consumer `innerHTML` or VDOM reconciliation must never touch internal chrome).
+- **`slotroot`** serves cooperative Light-DOM components, HTML-first / SSR islands, and app-level UI where encapsulation is unwanted overhead.
+
+---
+
+## Open Questions & Risks
+
+1. **Attribute & Option Naming (Web Compat):**
+   - Because any global attribute that stops sibling children from rendering carries high web-compat risk (e.g., `layout` would break millions of AMP pages), `slotroot` (or alternatives like `slottree`, `slotframe`, `slotview`) must be checked against HTTP Archive for existing usage.
+   - Should the opt-in JS option be `{ composed: true }` (matching `composedPath()` and `getComposedRanges()`) or `{ flat: true }` (avoiding overlap with `EventInit.composed`)?
+2. **`@scope` + `:composed()` Interaction:**
+   - An implicit `<style>@scope { :composed(header h1) { ... } }</style>` inside `[slotroot]` currently excludes `<h1>` because `@scope`'s own scoping check is DOM-tree-based. Should `@scope` support a `composed` modifier (`@scope composed { ... }`), or should `:composed(...)` inside `@scope` evaluate scope containment in the flat tree?
+3. **Same-Scope `::slotted()`:**
+   - Should `::slotted()` be omitted for `slotroot` (relying entirely on `:composed(slot > ...)`), or also supported for familiarity with Shadow DOM?
+4. **Engine Implementation Cost:**
+   - Decoupling `SlotAssignment` from `ShadowRoot` (`TreeScope`), auditing engine invariants that assume `flat tree ≠ DOM tree ⟺ ShadowRoot`, handling dynamic insertion/removal/toggling of `slotroot`, and verifying piecewise `StaticRange[]` behavior in `contenteditable` need prototyping and feedback from Blink, Gecko, and WebKit engineers.
+5. **Strategic Tradeoff:**
+   - Since `slotroot` does not eliminate the need for Shadow DOM sheet-sharing in third-party / React-consumed component libraries, does the Light-DOM / HTML-first composition segment justify maintaining a second flat-tree slotting host mechanism in browser engines?
+
+---
+
+## Security, Privacy & Accessibility Considerations
+
+- **Security & Privacy:** Because `slotroot` operates strictly within a single DOM tree and `TreeScope`, it introduces no new cross-origin, cross-frame, or encapsulation-bypass surface. It explicitly cannot pierce or alter `ShadowRoot` boundaries. `setSlottableHTML()` should integrate with the Sanitizer API (`setHTML()`).
+- **Accessibility:** The accessibility tree already follows the **flat tree**, so slotted elements appear in their visual/composed hierarchy, unslotted siblings and unused `<slot>` fallbacks are excluded, and cross-boundary ARIA attributes (`aria-labelledby`, `aria-controls`, `<label for>`) work natively without requiring `referenceTarget`. Authors should still ensure visual reordering via `slotroot` preserves logical reading and focus order.
