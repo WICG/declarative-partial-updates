@@ -87,16 +87,24 @@ Developers who abandon Shadow DOM (e.g., Light-DOM Lit, Svelte `shadow: "none"`,
 
 ## Core Proposal: The `slotroot` Attribute
 
+> **What does "the flat tree" mean here?**
+> In web platform specifications ([`css-shadow-1` `#flat-tree`](https://drafts.csswg.org/css-shadow-1/#flat-tree)), the **flat tree** is not merely the visual render/box tree. It is the unified post-slotting tree that governs:
+> - **Rendering** (layout, box generation, paint, hit-testing, `innerText`, `offsetParent`, `scrollParent`)
+> - **The accessibility tree** (semantic hierarchy exposed to assistive technologies, ARIA containment, excluding unslotted nodes and unused `<slot>` fallbacks)
+> - **Styling & interaction** (CSS property/custom-property inheritance, `@container`, `content-visibility`, `:hover`/`:active`/`:focus-within`, `inert` & modal `<dialog>`, `hidden="until-found"`, popover nesting/light-dismiss, sequential focus navigation, view transitions, anchor positioning, scroll-driven animations)
+>
+> `slotroot` modifies **the flat tree**—nothing in the DOM tree itself changes.
+
 ### Syntax & Partitioning Model
 
 `slotroot` is a global enumerated HTML attribute (`""` / `"named"` by default, or `"manual"` for imperative `slot.assign(...)`). Just like `shadowRoot`, **each host has at most one active `slotroot` child**.
 
 For any element `P` that does **not** have a `ShadowRoot` (author or UA):
 
-- If `P` has **no** direct child with the `slotroot` attribute, `P` renders normally.
+- If `P` has **no** direct child with the `slotroot` attribute, `P`'s flat-tree children are simply its normal DOM children.
 - If `P` has one or more direct children with the `slotroot` attribute, the **first** such child `R` becomes `P`'s active `slotRoot` (analogous to `<summary>` in `<details>` and `<legend>` in `<fieldset>`), partitioning `P`'s direct DOM children into:
   1. **The slot root (`R`)**: `P`'s sole **flat-tree child**.
-  2. **Slottables** (all other direct children of `P`, including text nodes and any subsequent `[slotroot]` siblings): **not** rendered directly; instead, they are assigned to `<slot>` elements owned by `P` using the standard slot assignment algorithm (`named` or `manual` per `R`'s `slotroot` attribute value). Unassigned slottables are not rendered.
+  2. **Slottables** (all other direct children of `P`, including text nodes and any subsequent `[slotroot]` siblings): omitted as direct flat-tree children of `P`; instead, they are assigned to `<slot>` elements owned by `P` using the standard slot assignment algorithm (`named` or `manual` per `R`'s `slotroot` attribute value). Unassigned slottables do not appear in the flat tree (and therefore are neither rendered nor exposed as nodes in the accessibility tree).
 
 ```mermaid
 flowchart TD
@@ -120,7 +128,7 @@ flowchart TD
     mainD --> slotDefD
   end
 
-  subgraph Flat["Flat Tree (Rendered / Inherited)"]
+  subgraph Flat["Flat Tree (Rendering, Accessibility Tree, Inheritance)"]
     direction TB
     hostF["my-card"]
     cardF["div.card (slotroot)"]
@@ -165,7 +173,7 @@ For any `<slot>` element `S`:
 1. Walk up `S`'s inclusive DOM ancestors (`S`, `S.parentElement`, ...), stopping at any `ShadowRoot`. Let `R` be the first ancestor that is its parent's **active `slotRoot`** (i.e., `R.parentElement?.slotRoot === R`):
    - If such an `R` exists, `S`'s **slot host** is `R.parentElement`.
    - If a `ShadowRoot` is reached first, standard Shadow DOM slotting applies.
-   - Otherwise, `S` is inactive (renders its fallback children as today).
+   - Otherwise, `S` is inactive (its own fallback children appear in the flat tree as today).
 
 This guarantees two key properties:
 - **Acyclicity:** Every `<slot>` owned by `P` lies inside `P.slotRoot`, and can only slot `P`'s other direct children—strictly disjoint subtrees. Cycles in the flat tree are structurally impossible.
@@ -468,7 +476,7 @@ Visual order is `#a → #c → #b`, whereas DOM order is `#a → #b → #c`. A s
 ## Open Questions & Risks
 
 1. **Attribute & Option Naming (Web Compat):**
-   - Because any global attribute that stops sibling children from rendering carries high web-compat risk (e.g., `layout` would break millions of AMP pages), `slotroot` (or alternatives like `slottree`, `slotframe`, `slotview`) must be checked against HTTP Archive for existing usage.
+   - Because any global attribute that omits non-slotted siblings from the flat tree (rendering and accessibility tree) carries high web-compat risk (e.g., `layout` would break millions of AMP pages), `slotroot` (or alternatives like `slottree`, `slotframe`, `slotview`) must be checked against HTTP Archive for existing usage.
    - Should the opt-in JS option be `{ composed: true }` (matching `composedPath()` and `getComposedRanges()`) or `{ flat: true }` (avoiding overlap with `EventInit.composed`)?
 2. **`@scope` + `:composed()` Interaction:**
    - An implicit `<style>@scope { :composed(header h1) { ... } }</style>` inside `[slotroot]` currently excludes `<h1>` because `@scope`'s own scoping check is DOM-tree-based. Should `@scope` support a `composed` modifier (`@scope composed { ... }`), or should `:composed(...)` inside `@scope` evaluate scope containment in the flat tree?
