@@ -59,15 +59,14 @@ Light-DOM components (Lit light DOM, Svelte `shadow: "none"`, Stencil non-shadow
 ## Goals & Non-Goals
 
 **Goals**
-- Live, declarative `<slot>` composition in Light DOM (named/manual slots, fallbacks, re-slotting, `slotchange`, `assignedNodes()`).
-- Zero change to regular DOM APIs, CSS selectors, `<form>`, `<label for>`, ARIA IDREFs, `#hash` links, or default event dispatch.
-- Full page CSS support (Tailwind, Bootstrap, resets, descendant combinators) within a single `TreeScope`.
-- Zero-JS HTML/SSR support, streaming-safe parsing, and clean progressive enhancement.
-- Symmetric, opt-in flat-tree APIs that also work with Shadow DOM via `shadowRoots`.
+- **Empower composition without encapsulation:** Live, declarative `<slot>` composition (named/manual slots, fallbacks, re-slotting, `slotchange`, `assignedNodes()`) in Light DOM—no separate tree required.
+- **Keep regular DOM untouched:** Zero change to regular DOM accessors, page CSS (including Tailwind/Bootstrap and descendant combinators), `<form>`, `<label for>`, ARIA IDREFs, `#hash` links, or default event dispatch.
+- **Work declaratively & progressively:** Zero-JS HTML/SSR support, streaming-safe parsing, and clean degradation in unsupported browsers.
+- **Provide opt-in flat-tree APIs:** Explicit CSS (`:composed(...)`) and JS (`{ composed, shadowRoots }`, `slotRoot`/`slottables`) escape hatches when flat-tree awareness is wanted.
 
 **Non-Goals**
-- **Consumer-proof encapsulation:** `[slotroot]` lives in `host.childNodes`, so `host.innerHTML = ''` or `host.textContent = ''` overwrites it. `slotroot` targets cooperative Light-DOM composition; use Shadow DOM for encapsulated widgets.
-- **Piercing unrequested `ShadowRoot`s:** `{ composed: true }` never crosses `ShadowRoot` boundaries unless explicit `ShadowRoot` references are passed.
+- **Adding more encapsulation-breaking features to `ShadowRoot`:** This proposal does *not* weaken Shadow DOM's boundary or add new ways to pierce shadow roots from CSS or DOM. (Where `ComposedTreeOptions.shadowRoots` accepts `ShadowRoot` references, it strictly reuses the capability-token model already shipped in `getComposedRanges()` and `caretPositionFromPoint()`.)
+- **Providing encapsulation or consumer-proof `childNodes`:** `[slotroot]` lives in `host.childNodes`, so `host.innerHTML = ''` or `host.textContent = ''` overwrites it. Use Shadow DOM when you want encapsulation.
 - **Automatic ID scoping:** Handled orthogonally by ARIA Element Reflection (`ariaControlsElements`, etc.) in JS and standard ID generation in SSR.
 
 ---
