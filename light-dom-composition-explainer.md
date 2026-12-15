@@ -59,7 +59,7 @@ Light-DOM components (Lit light DOM, Svelte `shadow: "none"`, Stencil non-shadow
 ## Goals & Non-Goals
 
 **Goals**
-- **Empower composition without encapsulation:** Live, declarative `<slot>` composition (named/manual slots, fallbacks, re-slotting, `slotchange`, `assignedNodes()`) in Light DOM—no separate tree required.
+- **Empower composition without encapsulation:** Live, declarative `<slot>` composition (named/default slots, fallbacks, re-slotting, `slotchange`, `assignedNodes()`) in Light DOM—no separate tree required.
 - **Keep regular DOM untouched:** Zero change to regular DOM accessors, page CSS (including Tailwind/Bootstrap and descendant combinators), `<form>`, `<label for>`, ARIA IDREFs, `#hash` links, or default event dispatch.
 - **Work declaratively & progressively:** Zero-JS HTML/SSR support, streaming-safe parsing, and clean degradation in unsupported browsers.
 - **Provide opt-in flat-tree APIs:** Explicit CSS (`:composed(...)`) and JS (`{ composed, shadowRoots }`, `slotRoot`/`slottables`) escape hatches when flat-tree awareness is wanted.
@@ -77,7 +77,7 @@ Light-DOM components (Lit light DOM, Svelte `shadow: "none"`, Stencil non-shadow
 
 ### Syntax & Partitioning Model
 
-`slotroot` is a global enumerated HTML attribute (`""` / `"named"` by default, or `"manual"` for `slot.assign(...)`). Like `shadowRoot`, **each host has at most one active `slotRoot`**.
+`slotroot` is a global boolean HTML attribute. Like `shadowRoot`, **each host has at most one active `slotRoot`**.
 
 For any element `P` without a `ShadowRoot` (author or UA):
 - If `P` has no direct `[slotroot]` child, its flat-tree children are its normal DOM children.
@@ -129,7 +129,6 @@ flowchart TD
 ```
 
 - **Wrapper-free grid/flex:** Put `display: contents` on `[slotroot]` when `<my-card>` itself is the grid/flex container.
-- **Manual slotting:** `<div slotroot="manual">` mirrors `attachShadow({ slotAssignment: 'manual' })` without cross-sibling conflicts.
 - **Slot ownership & acyclicity:** For any `<slot>` `S`, walk inclusive DOM ancestors (`S`, `S.parentElement`, ...) stopping at any `ShadowRoot`. The first ancestor `R` where `R.parentElement?.slotRoot === R` assigns `S` to host `R.parentElement` (otherwise Shadow DOM rules apply, or `S` is inactive and its fallback children stay in the flat tree). Because `S` lives inside `P.slotRoot` and only slots `P`'s other children, cycles are impossible and multi-level re-slotting works identically to Shadow DOM.
 - **`ShadowRoot` precedence:** If `P` has an author or UA `ShadowRoot` (`<details>`, `<select>`, etc.), `ShadowRoot` wins and `P.slotRoot` is `null`.
 
