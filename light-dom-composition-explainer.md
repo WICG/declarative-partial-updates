@@ -11,9 +11,9 @@ Today, `<slot>`-based composition on the web platform is inseparably coupled to 
 
 This explainer proposes **Light-DOM Composition** via a global **`slotroot`** attribute paired with **purely opt-in composed-tree APIs**:
 
-1. **`slotroot` forks only the flat (rendered) tree**, leaving the DOM tree completely intact.
+1. **`slotroot` forks only the flat tree** (which governs rendering, the accessibility tree, CSS inheritance, and flat-tree platform features), leaving the DOM tree completely intact.
 2. **Regular DOM accessors, CSS selectors, events, and `Range`s are 100% unaffected.**
-3. **Opt-in additive APIs**—`:composed(...)` in CSS, `{ composed: true }` on `addEventListener` and DOM traversal/query methods, piecewise flat-order `StaticRange[]` in `Selection.getComposedRanges()`, and host/slottable helpers (`slotRoot`, `slottables`, `replaceSlottables`)—expose the flat-tree separation explicitly when wanted.
+3. **Opt-in additive APIs**—`:composed(...)` in CSS, `{ composed: true }` on `addEventListener`, unified `{ composed, shadowRoots }` options across DOM traversal/query and selection methods (aligning with `Selection.getComposedRanges()` and `Document.caretPositionFromPoint()`), and host/slottable helpers (`slotRoot`, `slottables`, `replaceSlottables`)—expose the flat-tree separation explicitly when wanted.
 
 ```html
 <my-card>
@@ -177,14 +177,36 @@ This guarantees two key properties:
 | Capability | Tree Used | Behavior with `slotroot` |
 |---|---|---|
 | `parentNode`, `childNodes`, `children`, `innerHTML`, `textContent` | **DOM tree** | Unchanged |
-| `querySelector`, `getElementById`, `contains`, `closest` | **DOM tree** | Unchanged (opt-in `{ composed: true }` for flat tree) |
-| Regular CSS selectors, combinators, `@scope` | **DOM tree** | Unchanged (opt-in `:composed(...)` for flat tree) |
+| `querySelector`, `getElementById`, `contains`, `closest` | **DOM tree** | Unchanged (opt-in `{ composed, shadowRoots }` for flat tree) |
+| Regular CSS selectors, combinators, `@scope`, `sibling-index()` | **DOM tree** | Unchanged (opt-in `:composed(...)` for flat tree) |
 | `<form>`, `<label for>`, ARIA IDREFs, `#fragment` links | **DOM tree** | Unchanged—works seamlessly across `[slotroot]` |
-| Layout, paint, hit-testing, accessibility tree, focus order | **Flat tree** | Uses `[slotroot]` + `<slot>` projection |
-| CSS property inheritance, `@container`, `:hover`, `:focus-within` | **Flat tree** | Flows through `[slotroot]` → `<slot>` → slotted nodes |
+| Layout, paint, hit-testing, **accessibility tree**, `innerText` | **Flat tree** | Uses `slotRoot` + `<slot>` projection |
+| `offsetParent`, `scrollParent`, `checkVisibility()` | **Flat tree** | Layout/CSSOM accessors see `[slotroot]` ancestors |
+| CSS inheritance, `@container`, `content-visibility`, `inert`, popovers, `:hover`, `:active`, `:focus-within` | **Flat tree** | Flows through `slotRoot` → `<slot>` → slotted nodes |
+| Sequential focus navigation (Tab order) | **Flat tree** *(needs HTML update)* | Follows `slotRoot` + `<slot>` order; unslotted siblings skipped |
 | Default `addEventListener` | **DOM tree** | Unchanged, zero retargeting / `relatedTarget` hiding |
-| `addEventListener(..., { composed: true })` | **Flat tree** | Fires along flat-tree ancestors inside `[slotroot]` |
+| `addEventListener(..., { composed: true })` | **Flat tree** | Fires along flat-tree ancestors inside `slotRoot` |
 | `slot.assignedNodes()`, `node.assignedSlot`, `slotchange` | **Flat tree** | Works identically to open Shadow DOM |
+
+### Flat Tree Spec Integration
+
+Updating the platform's canonical [`flat tree`](https://drafts.csswg.org/css-shadow-1/#flat-tree) algorithm in **CSS Shadow (`css-shadow-1`)** requires a single branch right after `shadow host` (so `ShadowRoot` keeps precedence):
+
+- If *pending node* has a non-null `slotRoot`, append `[pending node's slotRoot]` to *pending nodes* with *pending node* as its associated parent.
+
+In **WHATWG DOM**, `#shadow-tree-slots` generalizes slot ownership from `ShadowRoot` to either a `slotRoot` host or a `ShadowRoot`.
+
+Once `#flat-tree` includes `slotRoot`, most platform specifications already delegate to `#flat-tree` and work out of the box:
+- **Accessibility tree** (Core-AAM / AccName / browser a11y trees: slotted content appears inside `[slotroot]`'s semantic hierarchy; unslotted siblings and unused `<slot>` fallbacks are excluded from the a11y tree while remaining referenceable for accessible names like `display: none`).
+- **HTML:** `inert` & modal `<dialog>` inertness, `hidden="until-found"` ancestor revealing, popover nesting & light-dismiss, scrollable-region focusability, and `innerText`.
+- **CSS & CSSOM:** Property inheritance, `@container` queries (`css-conditional-5`), `content-visibility` / containment (`css-contain-2`), `interactivity` (`css-ui-4`), anchor positioning order (`css-anchor-position-1`), scroll-driven animations & `timeline-scope` (`scroll-animations-1`), view transitions & `view-transition-group` (`css-view-transitions-1/2`), scroll markers `:target-before` / `:target-after` (`css-overflow-5`), `:hover` / `:active` / `:focus-within` (`selectors-4`), and `checkVisibility()` (`cssom-view-1`).
+- *(Meanwhile, `sibling-index()` / `sibling-count()` in `css-values-5` explicitly operate on the DOM tree, remaining consistent with `:nth-child()`.)*
+
+Four specific spec touchpoints require explicit updates or design decisions:
+1. **HTML Sequential Focus Navigation (`focus navigation scope owner`):** HTML currently hardcodes `shadow host` and `shadow root` instead of `#flat-tree`. `associated focus navigation owner` must be extended for `slotRoot` hosts (non-`slotRoot` children → `element.assignedSlot`; `slotRoot` → host), and we must decide whether a `slotRoot` host scopes positive `tabindex` like a shadow host or preserves document-wide `tabindex` order.
+2. **DOM Event Dispatch (`get the parent`):** DOM's `get the parent` for slottables currently routes unconditionally through `assignedSlot`. To keep default `addEventListener` strictly DOM-tree, event dispatch must distinguish shadow-assigned slots (always in the default event path) from `slotRoot`-assigned slots (only invoke `{ composed: true }` listeners between `<slot>` and `slotRoot`, without double-visiting the host).
+3. **CSSOM-View `offsetParent` & `scrollParent`:** Both walk the flat tree and only filter `closed-shadow-hidden` ancestors, so they will return elements inside `slotRoot` (matching actual layout/scrolling behavior).
+4. **UA Shadow Roots & `delegatesFocus`:** Built-in elements with UA shadow roots (e.g., `<details>`, `<select>`) keep precedence over `slotroot`. `delegatesFocus` remains Shadow-DOM-only unless opted in later.
 
 ---
 
@@ -277,13 +299,46 @@ partial interface ElementInternals {
 ```
 These give both component authors and consuming frameworks (React, Lit, Vue, HTMX, Idiomorph) a canonical way to inspect and update consumer content without touching `[slotroot]`.
 
-#### Symmetric `{ composed: true }` DOM Queries (Benefits Shadow DOM Too)
+#### Unified `ComposedTreeOptions` (`{ composed, shadowRoots }`) Across DOM & Selection
+
+Existing platform APIs (`Selection.getComposedRanges({ shadowRoots })` and `Document.caretPositionFromPoint(x, y, { shadowRoots })`) already use `sequence<ShadowRoot>` as a capability token for crossing shadow boundaries. Extending that same dictionary across flat-tree DOM traversal and query methods unifies Light-DOM `slotroot` and Shadow DOM under one consistent encapsulation rule:
+
+```webidl
+dictionary ComposedTreeOptions {
+  boolean composed = false;
+  sequence<ShadowRoot> shadowRoots = [];
+};
+```
+
+- **`{ composed: true }` (empty `shadowRoots`):** Walks **light-DOM `slotroot` flat-tree boundaries only**—guaranteed to stay within the current `TreeScope` (never silently entering an unrelated `ShadowRoot`, even an open one, preserving `getComposedRanges()`'s encapsulation discipline).
+- **`{ shadowRoots: [sr1, sr2] }`** *(implies `composed: true`)*: Walks light-DOM `slotroot`s **plus** the explicitly passed `ShadowRoot`s—working uniformly for both **open and closed** shadow roots because holding a `ShadowRoot` reference serves as the capability token.
+
 ```js
+// Light-DOM slotroot only (guaranteed same TreeScope):
 header.contains(h1, { composed: true });          // true
 h1.closest('.card', { composed: true });          // <div class="card" slotroot>
 header.querySelector('h1', { composed: true });   // <h1 slot="title">
 document.createTreeWalker(card, NodeFilter.SHOW_ELEMENT, { composed: true });
+
+// Light-DOM slotroot + specific open or closed ShadowRoots:
+root.contains(deepNode, { shadowRoots: [this.#shadow] });
+deepNode.closest('.outer', { shadowRoots: [this.#shadow] });
+root.querySelectorAll('.item', { shadowRoots: [sr1, sr2] });
+document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, { shadowRoots: [sr1] });
 ```
+
+| API | `{ composed: true }` (`slotroot` only) | `{ shadowRoots: [sr] }` (`slotroot` + listed ShadowRoots) |
+|---|---|---|
+| `Selection.getComposedRanges(opts)` *(existing)* | Piecewise flat-order `StaticRange[]` across `slotroot`s | Same + enters listed `shadowRoots` |
+| `document.caretPositionFromPoint(x, y, opts)` *(existing)* | Resolves in `slotroot` flat tree | Same + enters listed `shadowRoots` |
+| `node.contains(other, opts)` | Flat-tree containment across `slotroot`s | Same + crosses listed `shadowRoots` |
+| `el.closest(sel, opts)` | Flat-tree ancestor search across `slotroot`s | Same + walks across listed `shadowRoots` |
+| `root.querySelector[All](sel, opts)` | Flat-tree search across `slotroot`s | Same + descends into listed `shadowRoots` |
+| `document.createTreeWalker(root, mask, opts)` | Flat-tree traversal across `slotroot`s | Same + enters listed `shadowRoots` |
+
+*Notes:*
+- Unlike live CSS rules, `querySelector[All]` and `closest` are one-shot imperative JS calls (no `RuleSet` invalidation cost), so evaluating combinators across explicitly passed `shadowRoots` is bounded to the call itself.
+- `addEventListener` intentionally stays at `{ composed: true }` (same-`TreeScope` light-DOM `slotroot` dispatch) rather than taking `shadowRoots`, to avoid weakening Shadow DOM's `composed: false` / event-retargeting boundary (whether `shadowRoots` on `addEventListener` makes sense is left as an open question).
 
 ### 4. Selection, Range, and Editing
 
@@ -419,14 +474,17 @@ Visual order is `#a → #c → #b`, whereas DOM order is `#a → #b → #c`. A s
    - An implicit `<style>@scope { :composed(header h1) { ... } }</style>` inside `[slotroot]` currently excludes `<h1>` because `@scope`'s own scoping check is DOM-tree-based. Should `@scope` support a `composed` modifier (`@scope composed { ... }`), or should `:composed(...)` inside `@scope` evaluate scope containment in the flat tree?
 3. **Same-Scope `::slotted()`:**
    - Should `::slotted()` be omitted for `slotroot` (relying entirely on `:composed(slot > ...)`), or also supported for familiarity with Shadow DOM?
-4. **Engine Implementation Cost:**
+4. **Sequential Focus Navigation (`tabindex`) & `addEventListener` with `shadowRoots`:**
+   - Should a `slotRoot` host create a scoped `tabindex` group (matching Shadow DOM's `focus navigation scope owner`), or keep document-wide `tabindex` while following flat-tree order?
+   - Should `addEventListener` stay limited to `{ composed: true }` (light-DOM `slotroot` only), or also accept `shadowRoots` from `ComposedTreeOptions`?
+5. **Engine Implementation Cost:**
    - Decoupling `SlotAssignment` from `ShadowRoot` (`TreeScope`), auditing engine invariants that assume `flat tree ≠ DOM tree ⟺ ShadowRoot`, handling dynamic insertion/removal/toggling of `slotroot`, and verifying piecewise `StaticRange[]` behavior in `contenteditable` need prototyping and feedback from Blink, Gecko, and WebKit engineers.
-5. **Strategic Tradeoff:**
+6. **Strategic Tradeoff:**
    - Since `slotroot` does not eliminate the need for Shadow DOM sheet-sharing in third-party / React-consumed component libraries, does the Light-DOM / HTML-first composition segment justify maintaining a second flat-tree slotting host mechanism in browser engines?
 
 ---
 
 ## Security, Privacy & Accessibility Considerations
 
-- **Security & Privacy:** Because `slotroot` operates strictly within a single DOM tree and `TreeScope`, it introduces no new cross-origin, cross-frame, or encapsulation-bypass surface. It explicitly cannot pierce or alter `ShadowRoot` boundaries. `setSlottableHTML()` should integrate with the Sanitizer API (`setHTML()`).
-- **Accessibility:** The accessibility tree already follows the **flat tree**, so slotted elements appear in their visual/composed hierarchy, unslotted siblings and unused `<slot>` fallbacks are excluded, and cross-boundary ARIA attributes (`aria-labelledby`, `aria-controls`, `<label for>`) work natively without requiring `referenceTarget`. Authors should still ensure visual reordering via `slotroot` preserves logical reading and focus order.
+- **Security & Privacy:** `slotroot` operates strictly within a single DOM tree and `TreeScope`, introducing no new cross-origin, cross-frame, or encapsulation-bypass surface. `{ composed: true }` alone never enters any `ShadowRoot`; crossing shadow boundaries via `ComposedTreeOptions.shadowRoots` requires holding an explicit `ShadowRoot` reference, matching the capability-token security model already established by `Selection.getComposedRanges()` and `Document.caretPositionFromPoint()`. `setSlottableHTML()` should integrate with the Sanitizer API (`setHTML()`).
+- **Accessibility:** The accessibility tree follows the **flat tree**, so slotted elements appear inside `[slotroot]`'s semantic hierarchy, unslotted siblings and unused `<slot>` fallbacks are omitted from the a11y tree (while remaining referenceable for accessible names, as with `display: none`), and cross-boundary ARIA attributes (`aria-labelledby`, `aria-controls`, `<label for>`) work natively without requiring `referenceTarget`. Authors should still ensure visual reordering via `slotroot` preserves logical reading and focus order.
