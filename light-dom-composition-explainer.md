@@ -129,10 +129,16 @@ flowchart TD
 ```
 
 - **Wrapper-free grid/flex:** Put `display: contents` on `[slotroot]` when `<my-card>` itself is the grid/flex container.
-- **Slot ownership & acyclicity:** For any `<slot>` `S`, walk inclusive DOM ancestors (`S`, `S.parentElement`, ...) stopping at any `ShadowRoot`. The first ancestor `R` where `R.parentElement?.slotRoot === R` assigns `S` to host `R.parentElement` (otherwise Shadow DOM rules apply, or `S` is inactive and its fallback children stay in the flat tree). Because `S` lives inside `P.slotRoot` and only slots `P`'s other children, cycles are impossible and multi-level re-slotting works identically to Shadow DOM.
+
+<details>
+<summary><strong>Processing model &amp; flat-tree spec integration</strong></summary>
+
+#### Slot Ownership, Nesting & Precedence
+- **Slot ownership:** For any `<slot>` `S`, walk inclusive DOM ancestors (`S`, `S.parentElement`, ...) stopping at any `ShadowRoot`. The first ancestor `R` where `R.parentElement?.slotRoot === R` assigns `S` to host `R.parentElement` (otherwise Shadow DOM rules apply, or `S` is inactive and its fallback children stay in the flat tree).
+- **Acyclicity & re-slotting:** Because `S` lives inside `P.slotRoot` and only slots `P`'s other children, cycles are impossible and multi-level re-slotting works identically to Shadow DOM.
 - **`ShadowRoot` precedence:** If `P` has an author or UA `ShadowRoot` (`<details>`, `<select>`, etc.), `ShadowRoot` wins and `P.slotRoot` is `null`.
 
-### DOM Tree vs. Flat Tree Reference
+#### DOM Tree vs. Flat Tree Reference
 
 | Capability | Tree | Notes |
 |---|---|---|
@@ -148,16 +154,17 @@ flowchart TD
 | `addEventListener(..., { composed: true })` | **Flat** | Delivers along flat-tree ancestors inside `slotRoot` |
 | `slot.assignedNodes()`, `node.assignedSlot`, `slotchange` | **Flat** | Identical to open Shadow DOM |
 
-### Flat Tree Spec Integration
-
+#### Spec Touchpoints
 - **`css-shadow-1` `#flat-tree`:** Add one branch after `shadow host`: if *pending node* has a non-null `slotRoot`, append `[pending node's slotRoot]`.
 - **`WHATWG DOM` `#shadow-tree-slots`:** Generalize slot ownership from `ShadowRoot` to either a `slotRoot` host or a `ShadowRoot`.
 - **Automatic coverage:** All specs delegating to `#flat-tree`—the accessibility tree, `inert`/modal `<dialog>`, `hidden="until-found"`, popovers, `@container`, `content-visibility`, `interactivity`, anchor positioning, scroll-driven animations, view transitions, scroll markers, `:hover`/`:active`/`:focus-within`, `checkVisibility()`, and `innerText`—work automatically.
-- **Explicit spec touchpoints:**
+- **Explicit updates needed:**
   1. **HTML Sequential Focus Navigation:** `focus navigation scope owner` / `associated focus navigation owner` currently hardcode `shadow host` and must be extended for `slotRoot` hosts.
   2. **DOM Event Dispatch:** `get the parent` must distinguish shadow-assigned slots (always in the default event path) from `slotRoot`-assigned slots (only invoke `{ composed: true }` listeners between `<slot>` and `slotRoot`, never double-visiting the host).
   3. **CSSOM-View:** `offsetParent` and `scrollParent` walk the flat tree and will return elements inside `slotRoot` (matching layout/scrolling).
   4. **UA Shadow Roots & `delegatesFocus`:** UA shadow roots keep precedence; `delegatesFocus` remains Shadow-only.
+
+</details>
 
 ---
 
@@ -177,8 +184,15 @@ flowchart TD
 :composed(slot[name="title"] > h1) { margin: 0; }             /* direct slotted child */
 ```
 
-- Literal flat tree for `>` (`slot[name="title"] > h1` and `header h1` match; `header > h1` does not, matching `display: contents`).
-- Bounded invalidation: only rules using `:composed(...)` walk light-DOM `<slot>` assignments during invalidation (and bypass the DOM-ancestor Bloom filter). Disallow `:composed()` inside `:has()`.
+<details>
+<summary><strong><code>:composed(...)</code> matching &amp; invalidation details</strong></summary>
+
+- **Single `TreeScope`:** Stops at any `ShadowRoot` boundary; never crosses `TreeScope`s.
+- **Specificity:** Same as `:is()` (highest specificity of its matching argument).
+- **Literal flat tree for `>`:** `<slot>` remains a node in the flat tree (`slot[name="title"] > h1` and `header h1` match; `header > h1` does not, consistent with `display: contents`).
+- **Bounded invalidation:** Only rules using `:composed(...)` step through light-DOM `<slot>` assignments during invalidation (and bypass the DOM-ancestor Bloom filter). Disallow `:composed()` inside `:has()`.
+
+</details>
 
 **`:slotroot` & `:slotted`:** Match an active `slotRoot` and a slotted node respectively, recovering `:first-child` ergonomics (`my-card > :nth-child(1 of :not(:slotroot))`) and zero-JS progressive enhancement:
 
@@ -195,7 +209,14 @@ flowchart TD
 
 ### 3. DOM Accessors & Unified `ComposedTreeOptions`
 
-#### Host & Slottable Helpers
+- **Host & slottable helpers:** `el.slotRoot`, `el.slottables`, `el.replaceSlottables(...)`, `el.setSlottableHTML(...)`, and `internals.slotRoot`.
+- **Unified `{ composed, shadowRoots }`:** Following `Selection.getComposedRanges({ shadowRoots })` and `Document.caretPositionFromPoint(x, y, { shadowRoots })`:
+  - **`{ composed: true }`** walks **light-DOM `slotroot`s only** (guaranteed same `TreeScope`; never enters unrequested shadow roots).
+  - **`{ shadowRoots: [sr1, sr2] }`** *(implies `composed: true`)* walks light-DOM `slotroot`s **plus** those specific open or closed `ShadowRoot`s via capability token.
+
+<details>
+<summary><strong>WebIDL &amp; full API matrix</strong></summary>
+
 ```webidl
 partial interface Element {
   readonly attribute Element? slotRoot;
@@ -207,20 +228,12 @@ partial interface Element {
 partial interface ElementInternals {
   readonly attribute Element? slotRoot;
 };
-```
 
-#### Unified `{ composed, shadowRoots }` Across DOM & Selection
-Following `Selection.getComposedRanges({ shadowRoots })` and `Document.caretPositionFromPoint(x, y, { shadowRoots })`:
-
-```webidl
 dictionary ComposedTreeOptions {
   boolean composed = false;
   sequence<ShadowRoot> shadowRoots = [];
 };
 ```
-
-- **`{ composed: true }`:** Walks **light-DOM `slotroot`s only** (guaranteed same `TreeScope`; never enters unrequested shadow roots, even open ones).
-- **`{ shadowRoots: [sr1, sr2] }`** *(implies `composed: true`)*: Walks light-DOM `slotroot`s **plus** those specific open or closed `ShadowRoot`s via capability token.
 
 | API | `{ composed: true }` | `{ shadowRoots: [sr] }` |
 |---|---|---|
@@ -233,12 +246,19 @@ dictionary ComposedTreeOptions {
 
 *(Unlike live CSS, `querySelector`/`closest` are one-shot imperative calls with no invalidation overhead. `addEventListener` stays at `{ composed: true }` for `slotroot` rather than piercing `shadowRoots`.)*
 
+</details>
+
 ### 4. Selection, Range & Editing
 
-When `[slotroot]` wraps content before and after a `<slot>` (`Before` / `Middle` / `After`), visual order (`#a → #c → #b`) differs from DOM order (`#a → #b → #c`), so a single DOM `Range(#a, #c)` would mistakenly capture `#b`.
+- **`Selection.getComposedRanges()`** returns **piecewise-contiguous DOM `StaticRange[]` in flat-tree order**.
+- **`InputEvent.getTargetRanges()`** returns the same piecewise ranges for `beforeinput` / `contenteditable`.
 
-- **`Selection.getComposedRanges()`** returns **piecewise-contiguous DOM `StaticRange[]` in flat-tree order** (`[StaticRange(#a), StaticRange(#c)]`).
-- **`InputEvent.getTargetRanges()`** returns the same piecewise ranges so `beforeinput`/`contenteditable` edit only the visually selected nodes.
+<details>
+<summary><strong>Why piecewise <code>StaticRange[]</code> is needed (order inversion)</strong></summary>
+
+When `[slotroot]` wraps content before and after a `<slot>` (`Before` `#a` / `<slot>` → `Middle` `#c` / `After` `#b`), visual/flat order (`#a → #c → #b`) differs from DOM order (`#a → #b → #c`). A single DOM `Range(#a, #c)` would mistakenly capture `#b`; returning `[StaticRange(#a), StaticRange(#c)]` preserves valid DOM ranges while matching the exact visual selection.
+
+</details>
 
 ---
 
