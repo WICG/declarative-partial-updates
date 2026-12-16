@@ -37,12 +37,12 @@ Shadow DOM bundles two orthogonal capabilities into one separate-tree primitive:
 1. **Composition:** Flat-tree projection of host children into `<slot>` elements with fallback content.
 2. **Encapsulation:** A separate DOM tree that isolates styles, DOM (`childNodes`, `querySelector`, `id`), events (`target`/`relatedTarget` retargeting), forms, ARIA, focus, and selection.
 
-Self-contained third-party widgets (e.g., `<video>`) need both. Application components, HTML-first sites, and Light-DOM Web Components often want **composition without encapsulation**—leading to a decade of specs poking holes back through Shadow DOM's boundary (`::part()`, `exportparts`, `adoptedStyleSheets`, `#909` open-stylable, `ElementInternals`, `referenceTarget`, `Selection.getComposedRanges()`, `delegatesFocus`, shadow-piercing test selectors).
+Self-contained third-party widgets need both. Application components, HTML-first sites, and Light-DOM Web Components often want **composition without encapsulation**—leading to a decade of specs poking holes back through Shadow DOM's boundary (`::part()`, `exportparts`, `adoptedStyleSheets`, `#909` open-stylable, `ElementInternals`, `referenceTarget`, `Selection.getComposedRanges()`, `delegatesFocus`, shadow-piercing test selectors).
 
 ### Why Shadow DOM Feature Flags Aren't Enough
 
 Disabling encapsulation flags on `ShadowRoot` (e.g., `mode: "none"` in `#1049`) still leaves a **separate tree**, which inherently blocks:
-- **Cross-boundary CSS combinators** (e.g., `.dark-mode .card button`), which engines like WebKit will not evaluate across `TreeScope` boundaries.
+- **Cross-boundary CSS combinators** (e.g., `.dark-mode .card button`), which don't cross `TreeScope` boundaries.
 - **Single-tree `Selection` / `Range`**, since a DOM `Range` must live in one tree.
 - **Transparent `querySelector` / `parentNode`**, which cannot cross a detached root without breaking DOM tree invariants.
 
